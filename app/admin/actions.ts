@@ -4,7 +4,9 @@ import { redirect } from 'next/navigation';
 import { revalidatePath } from 'next/cache';
 import { get } from '@/lib/db';
 import { burnTime, verifySecret } from '@/lib/hash.mjs';
-import { clearAdminSession, requireAdmin, setAdminSession } from '@/lib/session';
+import { clearAdminSession, clientIp, requireAdmin, setAdminSession } from '@/lib/session';
+import { deletePasskey, issueSetupCode } from '@/lib/passkeys';
+import { localTime } from '@/lib/time';
 import { getOfficer, readOfficerForm, saveOfficer, toggleOfficer, unlockOfficer } from '@/lib/register';
 
 const MAX_ATTEMPTS = Number(process.env.MAX_PIN_ATTEMPTS || 5);
@@ -63,4 +65,22 @@ export async function unlockOfficerAction(id: number) {
   await requireAdmin();
   await unlockOfficer(id);
   revalidatePath('/admin', 'layout');
+}
+
+/** The officer changed or lost their phone (or, in a demo, wants to start over). */
+export async function resetPasskeyAction(id: number) {
+  const admin = await requireAdmin();
+  await deletePasskey(id, 'reset-admin', `by ${admin.username}`, await clientIp());
+  revalidatePath('/admin', 'layout');
+}
+
+export type SetupCodeState = { code: string; until: string } | { error: string } | null;
+
+/** One-time code the admin reads out / shows to the officer, who then sets up their passkey at the desk. */
+export async function issueSetupCodeAction(id: number, _prev: SetupCodeState): Promise<SetupCodeState> {
+  const admin = await requireAdmin();
+  if (!(await getOfficer(id))) return { error: 'Officer not found.' };
+  const { code, expires } = await issueSetupCode(id, admin.username, await clientIp());
+  revalidatePath('/admin/security');
+  return { code, until: localTime(expires) };
 }

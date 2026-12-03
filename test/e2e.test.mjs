@@ -167,8 +167,8 @@ test('full flow: admin adds officer, officer signs in/out once, register and CSV
   let html = await identify(kiosk, 'dir-001', '4821');
   assert.equal(statusOf(html), 'none');
   assert.match(html, /Good (morning|afternoon|evening)/);
-  assert.match(html, /Sign in now/);
-  assert.doesNotMatch(html, /Sign out now/);
+  assert.match(html, /<button[^>]*value="in"/);
+  assert.doesNotMatch(html, /<button[^>]*value="out"/);
   const signForm = await kiosk.capture('/', 'action'); // kept to replay requests the UI no longer offers
 
   // A forged "out" before signing in is still refused by the server, and the step-2 session ends.
@@ -189,9 +189,9 @@ test('full flow: admin adds officer, officer signs in/out once, register and CSV
   // Logging in again shows "signed in" and only the Sign out button.
   html = await identify(kiosk, 'DIR-001', '4821');
   assert.equal(statusOf(html), 'in');
-  assert.match(html, /Signed in since \d\d:\d\d/);
-  assert.match(html, /Sign out now/);
-  assert.doesNotMatch(html, /Sign in now/);
+  assert.match(html, /Signed in at (<!-- -->)?\d\d:\d\d/);
+  assert.match(html, /<button[^>]*value="out"/);
+  assert.doesNotMatch(html, /<button[^>]*value="in"/);
   // Forcing a second sign-in anyway is refused.
   assert.match((await kiosk.post('/', signForm, { action: 'in' }).then((r) => r.text()).then(flashOf))[1],
     /already signed in \(since .*\)\. You cannot sign in twice/);

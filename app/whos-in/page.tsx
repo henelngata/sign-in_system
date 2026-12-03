@@ -1,6 +1,6 @@
 import { requireBoardAccess } from '@/lib/session';
 import { getRegister } from '@/lib/register';
-import { localDay, localTime, longDate, nowIso } from '@/lib/time';
+import { isLate, localDay, localTime, longDate, nowIso, reportingTime } from '@/lib/time';
 import { initials } from '@/lib/format';
 import AutoRefresh from '@/components/AutoRefresh';
 import { viewerLogoutAction } from './actions';
@@ -15,6 +15,13 @@ export default async function WhosInPage() {
     .sort((a, b) => a.sign_in_at!.localeCompare(b.sign_in_at!));
   const left = rows.filter((r) => r.sign_out_at);
   const notIn = rows.filter((r) => !r.sign_in_at);
+  const late = rows.filter((r) => isLate(r.sign_in_at)).length;
+  const who = (r: (typeof rows)[number]) => (
+    <span className="person-cell">
+      <span className="avatar">{initials(r.full_name)}</span>
+      <span>{r.full_name}<small className="show-sm">{r.title}</small></span>
+    </span>
+  );
 
   return (
     <main className="wide">
@@ -37,6 +44,7 @@ export default async function WhosInPage() {
 
       <div className="stats">
         <div className="stat ok"><span className="big-num">{inBuilding.length}</span>Signed in now</div>
+        {reportingTime() && <div className="stat warn"><span className="big-num">{late}</span>Late (after {reportingTime()})</div>}
         <div className="stat"><span className="big-num">{left.length}</span>Signed out</div>
         <div className="stat bad"><span className="big-num">{notIn.length}</span>Not signed in</div>
       </div>
@@ -44,15 +52,18 @@ export default async function WhosInPage() {
       <div className="card">
         <h2>Signed in now ({inBuilding.length})</h2>
         <table>
-          <thead><tr><th>Name</th><th>Title</th><th>Department</th><th>Since</th></tr></thead>
+          <thead><tr><th>Name</th><th className="hide-sm">Title</th><th className="hide-sm">Department</th><th>Since</th></tr></thead>
           <tbody>
             {inBuilding.length === 0 && <tr><td colSpan={4} className="muted center">Nobody is signed in yet.</td></tr>}
             {inBuilding.map((r) => (
               <tr key={r.id}>
-                <td><span className="person-cell"><span className="avatar">{initials(r.full_name)}</span>{r.full_name}</span></td>
-                <td>{r.title}</td>
-                <td>{r.department}</td>
-                <td><span className="pill ok">{localTime(r.sign_in_at)}</span></td>
+                <td>{who(r)}</td>
+                <td className="hide-sm">{r.title}</td>
+                <td className="hide-sm">{r.department}</td>
+                <td>
+                  <span className="pill ok">{localTime(r.sign_in_at)}</span>
+                  {isLate(r.sign_in_at) && <span className="pill warn late">Late</span>}
+                </td>
               </tr>
             ))}
           </tbody>
@@ -62,15 +73,15 @@ export default async function WhosInPage() {
       <div className="card">
         <h2>Signed out today ({left.length})</h2>
         <table>
-          <thead><tr><th>Name</th><th>Title</th><th>Department</th><th>In</th><th>Out</th></tr></thead>
+          <thead><tr><th>Name</th><th className="hide-sm">Title</th><th className="hide-sm">Department</th><th>In</th><th>Out</th></tr></thead>
           <tbody>
             {left.length === 0 && <tr><td colSpan={5} className="muted center">Nobody has signed out yet.</td></tr>}
             {left.map((r) => (
               <tr key={r.id}>
-                <td><span className="person-cell"><span className="avatar">{initials(r.full_name)}</span>{r.full_name}</span></td>
-                <td>{r.title}</td>
-                <td>{r.department}</td>
-                <td>{localTime(r.sign_in_at)}</td>
+                <td>{who(r)}</td>
+                <td className="hide-sm">{r.title}</td>
+                <td className="hide-sm">{r.department}</td>
+                <td>{localTime(r.sign_in_at)}{isLate(r.sign_in_at) && <span className="pill warn late">Late</span>}</td>
                 <td>{localTime(r.sign_out_at)}</td>
               </tr>
             ))}

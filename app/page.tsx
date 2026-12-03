@@ -1,16 +1,26 @@
 import { connection } from 'next/server';
-import { getKioskOfficer } from '@/lib/session';
+import { getDeviceId, getKioskOfficer } from '@/lib/session';
 import { statusOf, todayRecord } from '@/lib/register';
-import { greeting, localDay, localTime, longDate, timezone } from '@/lib/time';
+import { greeting, localDay, localStamp, localTime, longDate, timezone } from '@/lib/time';
+import {
+  expiresAt, getPasskey, isSimulated, officerForDevice, passkeyMode, selfResetAllowed, setupCodeRequired, simulateAllowed,
+} from '@/lib/passkeys';
 import { initials } from '@/lib/format';
 import Kiosk, { type KioskOfficer } from '@/components/Kiosk';
 
-export default async function KioskPage() {
+export default async function KioskPage({ searchParams }: { searchParams: Promise<{ pin?: string }> }) {
   await connection(); // render per request so "today" is always current
-  const officer = await getKioskOfficer();
+  const { pin } = await searchParams;
+
+  // 1. Someone just entered their staff number + PIN on this device.
+  // 2. Otherwise, the officer this phone is registered to (unless "Not you?" asked for the PIN form).
+  const kioskOfficer = await getKioskOfficer();
+  const officer = kioskOfficer ?? (pin ? null : await officerForDevice(await getDeviceId()));
+
   let view: KioskOfficer | null = null;
   if (officer) {
-    const record = await todayRecord(officer.id);
+    const [record, passkey] = await Promise.all([todayRecord(officer.id), getPasskey(officer.id)]);
+    const expiry = passkey ? expiresAt(passkey.created_at) : null;
     view = {
       fullName: officer.full_name,
       firstName: officer.full_name.split(/\s+/)[0]!,
@@ -20,6 +30,18 @@ export default async function KioskPage() {
       status: statusOf(record),
       signInAt: localTime(record?.sign_in_at),
       signOutAt: localTime(record?.sign_out_at),
+      remembered: !kioskOfficer,
+      canViewBoard: !!officer.can_view_board,
+      passkey: {
+        mode: passkeyMode(),
+        has: !!passkey,
+        expires: expiry ? localStamp(expiry.toISOString()) : '',
+        selfReset: selfResetAllowed(),
+        simulated: !!passkey && isSimulated(passkey.credential_id),
+        canSimulate: simulateAllowed(),
+        needsCode: setupCodeRequired(),
+        storageKey: `reg-demo-passkey-${officer.id}`,
+      },
     };
   }
   return (

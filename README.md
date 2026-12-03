@@ -122,9 +122,39 @@ On your own server inside the building, the app sees internal addresses like `10
 
 If the parliament can't provide a static public IP, or guest Wi-Fi can't be separated, host the app on an internal server instead (the setup above). There, the check uses internal addresses and the app isn't reachable from the internet at all.
 
+## Passkeys: stopping officers signing in for each other
+
+A staff PIN can be shared with a colleague who is already in the building. A **passkey** ties the account to the officer's own phone: after the PIN, the phone asks for its own screen lock (PIN, fingerprint or face) and signs a one-time challenge. A colleague's phone doesn't hold that key, so it can't sign in for them, even with the right PIN. The app never sees the fingerprint or phone PIN.
+
+- **Setting up (in person):** the admin clicks **Issue setup code** on the Officers page and gives the officer the 6-digit code at their desk. The officer enters their staff number and PIN on their own phone, types the code, and taps **Set up passkey on this phone**. The code works once, expires after 30 minutes, and is cancelled after 5 wrong tries. Without it, a colleague holding a shared PIN could set up the passkey on their own phone first.
+- **One device, one officer:** each phone/browser gets a long-lived device id. A phone that belongs to one officer can't set up a passkey for, or sign in, another officer, even with that officer's PIN. Clearing the browser's data gets a new id, so this is a deterrent plus an audit trail rather than a lock: a second device for the same officer is allowed but flagged.
+- **Signing in/out on their own phone:** once a phone has a passkey it remembers its officer. Opening the register shows "Good morning, Brian", today's times, and one button. The phone asks for its fingerprint, face or screen PIN, and that's it: no staff number or PIN to type. The passkey (this phone + its screen lock) is the proof. The status stays on screen all day ("Signed in at 08:02"). "Not Brian?" switches to the staff number and PIN form.
+- **Directors:** a **View who’s in today** button on their sign-in screen, and on their registered phone the Who's in page offers **Continue as Grace** with the passkey, instead of logging in with staff number and PIN.
+- **New or lost phone:** an admin clicks **Reset passkey** on the Officers page, and the officer sets it up again on the new phone.
+- **Audit:** Admin → Security lists every set-up, use, failure, reset and expiry.
+
+Settings (`.env`):
+
+| Setting | Values | Use |
+| --- | --- | --- |
+| `PASSKEYS` | `off`, `optional` (default), `required` | `optional`: offered to everyone, and required for an officer once they have one. `required`: nobody signs in without one. |
+| `PASSKEY_EXPIRY_MINUTES` | `0` (default) or minutes | Demo: forget passkeys after this long so officers are asked again. Use `0` for real use. |
+| `PASSKEY_REQUIRE_SETUP_CODE` | `true` (default), `false` | Setting up a passkey needs a one-time code from an admin. |
+| `PASSKEY_ONE_DEVICE` | `true` (default), `false` | A phone belongs to one officer. |
+| `PASSKEY_DEMO_SIMULATE` | `false` (default), `true` | Demo over plain http: a simulated phone prompt. The phone still keeps its own secret, so other phones are rejected, but there is no hardware key. |
+| `PASSKEY_SELF_RESET` | `false` (default), `true` | Demo: officers can reset their own passkey. Anyone with the PIN could then replace it, so keep it `false` for real use. |
+
+**Go-live checklist:** Admin → Security shows whether the register really enforces what it promises (staff network only, passkeys required, set up in person, no demo shortcuts, HTTPS, late flagging). The Register page shows a banner until every item is green.
+
+**Late arrivals:** sign-ins after `REPORTING_TIME` (default 08:00) plus `LATE_GRACE_MINUTES` are tagged "Late" on the register, the Who's in list and the CSV export.
+
+**What it can't prove:** a passkey proves the officer's own phone is inside Parliament and was unlocked. It can't prove who is holding the phone: an officer who hands over their phone and its screen PIN for the day defeats any phone-based system. The building's biometric system remains the strongest proof of identity.
+
+**Passkeys need HTTPS.** Browsers only allow them on `https://` addresses, or on `http://localhost` for testing, and never on a bare IP address such as `http://10.10.4.20:3000`. For a phone demo, use the Vercel deployment (already HTTPS) or ask ICT for an internal name with a certificate (e.g. `https://attendance.parliament.local`).
+
 ## Getting the network restriction right
 
-1. **Get the exact ranges from ICT.** Ask for every LAN, Wi-Fi and VPN range that counts as "the workplace", for example `10.10.0.0/16` or `192.168.20.0/24`, and put them in `ALLOWED_NETWORKS`.
+1. **Current setting: any device on the private network.** `ALLOWED_NETWORKS` defaults to every private address range (`10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`, `fc00::/7`, plus localhost). Anyone connected to the parliament's internal network can use the register from any device: no parliament PC or particular Wi-Fi needed. Public internet addresses are still blocked. To tighten it later (for example, to exclude guest Wi-Fi), ask ICT for the exact LAN, Wi-Fi and VPN ranges, such as `10.10.0.0/16` or `192.168.20.0/24`, and list only those.
 2. **Host the app on an internal server.** Ideally it isn't reachable from the internet at all. The IP allowlist is the second layer of protection, not the only one.
 3. **If it sits behind nginx, IIS or a load balancer**, every request will appear to come from the proxy's IP. In that case:
    - set `TRUST_PROXY_HOPS=1` (one proxy),

@@ -1,6 +1,6 @@
 import { getAdmin } from '@/lib/session';
 import { getExportRows } from '@/lib/register';
-import { isDay, localDay, localTime } from '@/lib/time';
+import { isDay, isLate, localDay, localTime, reportingTime } from '@/lib/time';
 
 function csvCell(v: unknown) {
   let s = v == null ? '' : String(v);
@@ -15,10 +15,15 @@ export async function GET(request: Request) {
   const from = isDay(url.searchParams.get('from')) ? url.searchParams.get('from')! : today;
   const to = isDay(url.searchParams.get('to')) ? url.searchParams.get('to')! : from;
 
-  const lines = [['Date', 'Staff No', 'Name', 'Title', 'Department', 'Time In', 'IP In', 'Time Out', 'IP Out'].join(',')];
+  const late = reportingTime();
+  const header = ['Date', 'Staff No', 'Name', 'Title', 'Department', 'Time In', 'IP In', 'Time Out', 'IP Out'];
+  if (late) header.push(`Late (after ${late})`);
+  const lines = [header.join(',')];
   for (const r of await getExportRows(from, to)) {
-    lines.push([r.day, r.staff_no, r.full_name, r.title, r.department,
-      localTime(r.sign_in_at), r.sign_in_ip, localTime(r.sign_out_at), r.sign_out_ip].map(csvCell).join(','));
+    const cells: unknown[] = [r.day, r.staff_no, r.full_name, r.title, r.department,
+      localTime(r.sign_in_at), r.sign_in_ip, localTime(r.sign_out_at), r.sign_out_ip];
+    if (late) cells.push(isLate(r.sign_in_at) ? 'Yes' : 'No');
+    lines.push(cells.map(csvCell).join(','));
   }
   return new Response(`﻿${lines.join('\r\n')}\r\n`, {
     headers: {

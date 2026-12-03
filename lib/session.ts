@@ -33,7 +33,7 @@ function secret() {
 }
 
 // The kind is part of the signature, so an officer's viewer cookie can never pass as an admin cookie.
-const sign = (kind: Kind, data: string) =>
+const sign = (kind: Kind | 'passkey', data: string) =>
   crypto.createHmac('sha256', secret()).update(`${kind}.${data}`).digest('base64url');
 
 async function setSession(kind: Kind, id: number) {
@@ -67,6 +67,76 @@ export const setKioskSession = (officerId: number) => setSession('kiosk', office
 export const clearAdminSession = async () => (await cookies()).delete(KINDS.admin.cookie);
 export const clearViewerSession = async () => (await cookies()).delete(KINDS.viewer.cookie);
 export const clearKioskSession = async () => (await cookies()).delete(KINDS.kiosk.cookie);
+
+// ---------------------------------------------------------------- Passkey challenges
+//
+// A passkey ceremony is two round trips: the server hands out a random one-time challenge, the
+// phone signs it, and the server checks the signature. The challenge is kept in a short-lived
+// signed cookie tied to the officer and purpose, and is deleted as soon as it is used.
+const PASSKEY_COOKIE = 'reg_pk';
+const PASSKEY_MAX_AGE_S = 3 * 60;
+export type PasskeyPurpose = 'register' | 'sign';
+
+export async function setPasskeyChallenge(purpose: PasskeyPurpose, officerId: number, challenge: string) {
+  const payload = Buffer.from(JSON.stringify({ purpose, officerId, challenge, exp: Date.now() + PASSKEY_MAX_AGE_S * 1000 }))
+    .toString('base64url');
+  (await cookies()).set(PASSKEY_COOKIE, `${payload}.${sign('passkey', payload)}`, {
+    httpOnly: true,
+    sameSite: 'strict',
+    secure: process.env.SECURE_COOKIES === 'true',
+    path: '/',
+    maxAge: PASSKEY_MAX_AGE_S,
+  });
+}
+
+/** Read and delete the pending challenge. Returns null unless it matches this purpose and officer. */
+export async function takePasskeyChallenge(purpose: PasskeyPurpose, officerId: number): Promise<string | null> {
+  const jar = await cookies();
+  const raw = jar.get(PASSKEY_COOKIE)?.value;
+  if (!raw) return null;
+  jar.delete(PASSKEY_COOKIE);
+  const [payload, mac] = raw.split('.');
+  if (!payload || !mac || !safeEqual(mac, sign('passkey', payload))) return null;
+  try {
+    const c = JSON.parse(Buffer.from(payload, 'base64url').toString());
+    const ok = c.purpose === purpose && c.officerId === officerId && typeof c.challenge === 'string' && c.exp > Date.now();
+    return ok ? c.challenge : null;
+  } catch {
+    return null;
+  }
+}
+
+// ---------------------------------------------------------------- Device id
+//
+// A random id per browser, kept for years. Not a secret and not proof on its own (clearing site
+// data makes a new one), but it lets the register refuse and flag one phone being used for several
+// officers. Stored as a hash in the database.
+const DEVICE_COOKIE = 'reg_device';
+
+/** Make sure this browser has a device id. Call from a Server Function (cookies can't be set while rendering). */
+export async function ensureDeviceId(): Promise<string> {
+  const jar = await cookies();
+  const existing = jar.get(DEVICE_COOKIE)?.value;
+  if (existing && /^[A-Za-z0-9_-]{43}$/.test(existing)) return existing;
+  const id = crypto.randomBytes(32).toString('base64url');
+  jar.set(DEVICE_COOKIE, id, {
+    httpOnly: true,
+    sameSite: 'lax',
+    secure: process.env.SECURE_COOKIES === 'true',
+    path: '/',
+    maxAge: 5 * 365 * 24 * 60 * 60,
+  });
+  return id;
+}
+
+export async function getDeviceId(): Promise<string | null> {
+  const v = (await cookies()).get(DEVICE_COOKIE)?.value;
+  return v && /^[A-Za-z0-9_-]{43}$/.test(v) ? v : null;
+}
+
+export async function userAgent() {
+  return ((await headers()).get('user-agent') ?? '').slice(0, 200);
+}
 
 /** The officer currently identified on the sign-in screen, or null. */
 export async function getKioskOfficer(): Promise<Officer | null> {

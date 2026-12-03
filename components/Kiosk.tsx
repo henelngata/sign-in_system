@@ -1,7 +1,15 @@
 'use client';
 
+import type React from 'react';
 import { useActionState, useEffect, useRef, useState, useTransition } from 'react';
-import { endKioskAction, identifyAction, signAction, type IdentifyState, type SignResult } from '@/app/actions';
+import Link from 'next/link';
+import { browserSupportsWebAuthn, startRegistration } from '@simplewebauthn/browser';
+import {
+  endKioskAction, identifyAction, openBoardAction, passkeyDemoPrecheckAction, passkeyDemoSetupAction,
+  passkeySetupFinishAction, passkeySetupOptionsAction, resetMyPasskeyAction, signAction,
+  type IdentifyState, type SignResult,
+} from '@/app/actions';
+import { newDemoSecret, passkeyError, saveDemoSecret, usePasskeyConfirm, type PasskeyInfo } from './passkey-client';
 import Clock from './Clock';
 import * as I from './icons';
 
@@ -14,17 +22,21 @@ export type KioskOfficer = {
   status: 'none' | 'in' | 'done';
   signInAt: string;
   signOutAt: string;
+  /** This phone belongs to the officer (passkey set up on it): no PIN needed, no idle timeout. */
+  remembered: boolean;
+  canViewBoard: boolean;
+  passkey: PasskeyInfo;
 };
 
 type Props = { orgName: string; today: string; greeting: string; timeZone: string; officer: KioskOfficer | null };
 
-const IDLE_SECONDS = 60; // status screen closes itself after this long
+const IDLE_SECONDS = 60; // a PIN session on a shared device closes itself after this long
 
 /**
- * Three steps on one screen:
- *  1. Identify: staff number + PIN
- *  2. Status:   "Good morning, Jane". Shows today's status and the one button that applies.
- *  3. Result:   confirmation, then back to step 1 automatically (shared tablets)
+ * One screen, three steps:
+ *  1. Identify: staff number + PIN (skipped on the officer's own registered phone)
+ *  2. Status:   "Good morning, Jane", today's times and the one button that applies
+ *  3. Result:   confirmation, then back to step 2 (own phone) or step 1 (shared device)
  */
 export default function Kiosk({ orgName, today, greeting, timeZone, officer }: Props) {
   const [idState, identify, identifying] = useActionState(identifyAction, null);
@@ -39,9 +51,9 @@ export default function Kiosk({ orgName, today, greeting, timeZone, officer }: P
         <div className="hero-time">
           <p className="hero-date">{today}</p>
           <Clock className="hero-clock" timeZone={timeZone} />
-          <p className="hero-sub">Directors &amp; officers: sign in when you arrive and sign out when you leave.</p>
+          <p className="hero-sub">Sign in when you arrive and sign out when you leave.</p>
         </div>
-        <p className="hero-foot"><I.Lock /> Available on the {orgName} network only</p>
+        <p className="hero-foot"><I.Lock /> Works only on the {orgName} network</p>
       </aside>
 
       <section className="kiosk-panel">
@@ -103,6 +115,9 @@ function IdentifyView({ state, action, pending }: { state: IdentifyState; action
           {pending ? <span className="spinner" /> : <>Continue <I.ArrowRight /></>}
         </button>
       </form>
+      <p className="muted small identify-hint">
+        Once you set up a passkey, this phone remembers you and you just tap Sign in.
+      </p>
     </>
   );
 }
@@ -110,21 +125,102 @@ function IdentifyView({ state, action, pending }: { state: IdentifyState; action
 function StatusView({ officer, greeting, sign, signing }: {
   officer: KioskOfficer; greeting: string; sign: (f: FormData) => void; signing: boolean;
 }) {
+  const pk = officer.passkey;
+  const remembered = officer.remembered;
+  const usePasskey = pk.mode !== 'off' && pk.has;
+  const mustSetUp = pk.mode === 'required' && !pk.has;
+  const { confirm, askPhone, prompt } = usePasskeyConfirm(pk);
+
   const [left, setLeft] = useState(IDLE_SECONDS);
   const [, startTransition] = useTransition();
+  const [busy, setBusy] = useState(false); // waiting on the phone's passkey prompt
+  const [pkError, setPkError] = useState('');
+  const [supported, setSupported] = useState(true);
+  const [code, setCode] = useState(''); // one-time setup code from the admin
 
+  useEffect(() => setSupported(browserSupportsWebAuthn()), []);
+  // Shared devices: close the officer's screen after a minute idle. Not on their own phone.
   useEffect(() => {
+    if (remembered || busy) return;
     const id = setInterval(() => setLeft((s) => s - 1), 1000);
     return () => clearInterval(id);
-  }, []);
+  }, [busy, remembered]);
+  useEffect(() => { if (busy) setLeft(IDLE_SECONDS); }, [busy]);
   useEffect(() => {
-    if (left <= 0) startTransition(() => endKioskAction());
-  }, [left]);
+    if (!remembered && left <= 0) startTransition(() => endKioskAction());
+  }, [left, remembered]);
+
+  /** Without a passkey the form submits as normal (works without JavaScript). With one, the phone confirms first. */
+  function onSignSubmit(e: React.FormEvent<HTMLFormElement>, action: 'in' | 'out') {
+    if (!usePasskey) return;
+    e.preventDefault();
+    void signWithPasskey(action);
+  }
+
+  async function signWithPasskey(action: 'in' | 'out') {
+    setPkError('');
+    setBusy(true);
+    const answer = await confirm();
+    setBusy(false);
+    if ('error' in answer) { setPkError(answer.error); return; }
+    const fd = new FormData();
+    fd.set('action', action);
+    fd.set('passkey', answer.json);
+    startTransition(() => sign(fd));
+  }
+
+  async function openBoard() {
+    setPkError('');
+    setBusy(true);
+    try {
+      let json: string | null = null;
+      if (usePasskey) {
+        const answer = await confirm();
+        if ('error' in answer) { setPkError(answer.error); return; }
+        json = answer.json;
+      }
+      const res = await openBoardAction(json);
+      if ('error' in res) { setPkError(res.error); return; }
+      window.location.assign('/whos-in');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function setUpPasskey() {
+    setPkError('');
+    if (pk.needsCode && code.length !== 6) {
+      setPkError('Enter the 6-digit setup code from the administrator first.');
+      return;
+    }
+    setBusy(true);
+    try {
+      if (!supported && pk.canSimulate) {
+        const pre = await passkeyDemoPrecheckAction(code);
+        if ('error' in pre) { setPkError(pre.error); return; }
+        if (!(await askPhone('setup'))) { setPkError('Passkey setup was cancelled.'); return; }
+        const secret = newDemoSecret();
+        if (!saveDemoSecret(pk.storageKey, secret)) { setPkError('This browser blocks storage (private mode?).'); return; }
+        const done = await passkeyDemoSetupAction(secret, code);
+        if ('error' in done) setPkError(done.error);
+        return;
+      }
+      const res = await passkeySetupOptionsAction(code);
+      if ('error' in res) { setPkError(res.error); return; }
+      const answer = await startRegistration({ optionsJSON: res.options });
+      const done = await passkeySetupFinishAction(answer, code);
+      if ('error' in done) setPkError(done.error);
+    } catch (err) {
+      setPkError(passkeyError(err, 'setup'));
+    } finally {
+      setBusy(false);
+    }
+  }
 
   const label = {
-    none: 'Not signed in today',
-    in: `Signed in since ${officer.signInAt}`,
-    done: 'Day complete',
+    none: 'Not signed in yet today',
+    in: `Signed in at ${officer.signInAt}`,
+    done: `Signed out at ${officer.signOutAt}`,
   }[officer.status];
 
   return (
@@ -155,29 +251,110 @@ function StatusView({ officer, greeting, sign, signing }: {
         </li>
       </ol>
 
-      {officer.status === 'none' && (
-        <form action={sign}>
-          <button name="action" value="in" className="btn success xl" disabled={signing}>
-            {signing ? <span className="spinner" /> : <><I.LogIn /> Sign in now</>}
+      {/* Setting up (or resetting) a passkey needs the PIN, so it's not offered on a remembered phone. */}
+      {pk.mode !== 'off' && !remembered && (
+        <PasskeyPanel pk={pk} supported={supported} busy={busy} mustSetUp={mustSetUp} onSetUp={setUpPasskey}
+          code={code} setCode={setCode} />
+      )}
+      {prompt}
+      {pkError && <div className="alert error" role="alert"><I.Alert /> <span>{pkError}</span></div>}
+
+      {!mustSetUp && officer.status === 'none' && (
+        <form action={sign} onSubmit={(e) => onSignSubmit(e, 'in')}>
+          <button name="action" value="in" className="btn success xl" disabled={signing || busy}>
+            {signing || busy ? <span className="spinner" /> : <><I.LogIn /> Sign in</>}
           </button>
         </form>
       )}
-      {officer.status === 'in' && (
-        <form action={sign}>
-          <button name="action" value="out" className="btn danger xl" disabled={signing}>
-            {signing ? <span className="spinner" /> : <><I.LogOut /> Sign out now</>}
+      {!mustSetUp && officer.status === 'in' && (
+        <form action={sign} onSubmit={(e) => onSignSubmit(e, 'out')}>
+          <button name="action" value="out" className="btn danger xl" disabled={signing || busy}>
+            {signing || busy ? <span className="spinner" /> : <><I.LogOut /> Sign out</>}
           </button>
         </form>
       )}
+      {usePasskey && officer.status !== 'done' && !mustSetUp && (
+        <p className="muted small center confirm-hint"><I.Fingerprint /> Your phone will ask for your fingerprint, face or screen PIN.</p>
+      )}
+      {officer.status === 'in' && <p className="muted small center">Remember to sign out when you leave the building.</p>}
       {officer.status === 'done' && (
-        <p className="done-note">You have signed in and out today. See you tomorrow!</p>
+        <p className="done-note">Your register for today is complete. See you tomorrow!</p>
       )}
 
-      <form action={endKioskAction} className="card-foot">
-        <button className="btn ghost">{officer.status === 'done' ? 'Done' : `Not ${officer.firstName}? Cancel`}</button>
-        <span className="muted small">Closes in {Math.max(left, 0)}s</span>
-      </form>
+      {officer.canViewBoard && (
+        <button type="button" className="btn secondary block board-btn" onClick={openBoard} disabled={busy}>
+          <I.Users /> View who’s in today
+        </button>
+      )}
+
+      {remembered ? (
+        <div className="card-foot">
+          <span className="muted small"><I.Lock /> This phone is registered to you</span>
+          <Link className="small" href="/?pin=1">Not {officer.firstName}?</Link>
+        </div>
+      ) : (
+        <form action={endKioskAction} className="card-foot">
+          <button className="btn ghost">{officer.status === 'done' ? 'Done' : `Not ${officer.firstName}? Cancel`}</button>
+          <span className="muted small">Closes in {Math.max(left, 0)}s</span>
+        </form>
+      )}
     </>
+  );
+}
+
+function PasskeyPanel({ pk, supported, busy, mustSetUp, onSetUp, code, setCode }: {
+  pk: PasskeyInfo; supported: boolean; busy: boolean; mustSetUp: boolean; onSetUp: () => void;
+  code: string; setCode: (c: string) => void;
+}) {
+  if (pk.has) {
+    return (
+      <div className="passkey on" data-passkey="on">
+        <I.Key />
+        <div>
+          <strong>Passkey on this account{pk.simulated ? ' (simulated for demo)' : ''}</strong>
+          <span className="muted small">
+            Signing in needs your own phone.{pk.expires ? ` Expires ${pk.expires} (demo).` : ''}
+          </span>
+          {pk.selfReset && (
+            <form action={resetMyPasskeyAction}>
+              <button className="link small" disabled={busy}>Reset my passkey (demo only)</button>
+            </form>
+          )}
+        </div>
+      </div>
+    );
+  }
+  return (
+    <div className={`passkey off ${mustSetUp ? 'required' : ''}`} data-passkey="off">
+      <I.Lock />
+      <div>
+        <strong>{mustSetUp ? 'Set up your passkey to continue' : 'Set up a passkey (recommended)'}</strong>
+        <span className="muted small">
+          Links your account to this phone: nobody can sign in for you with your staff PIN, and next time this phone
+          signs you in with one tap.{pk.needsCode ? ' Get a one-time setup code from the administrator.' : ''}
+        </span>
+        {supported || pk.canSimulate ? (
+          <>
+            {pk.needsCode && (
+              <label className="field setup-code">
+                <span className="small">Setup code from the administrator</span>
+                {/* No maxLength: a pasted "060 202" would be cut to "060 20". Keep the digits, then the first 6. */}
+                <input name="setup_code" inputMode="numeric" autoComplete="one-time-code" placeholder="6 digits"
+                  value={code} onChange={(e) => setCode(e.target.value.replace(/\D/g, '').slice(0, 6))} />
+              </label>
+            )}
+            <button type="button" className="btn secondary" onClick={onSetUp} disabled={busy}>
+              {busy ? <span className="spinner" /> : <><I.Key /> Set up passkey on this phone</>}
+            </button>
+          </>
+        ) : (
+          <span className="alert warning small">
+            This browser can’t use passkeys here. Open the register on its https:// address (or localhost) in an
+            up-to-date browser.
+          </span>
+        )}
+      </div>
+    </div>
   );
 }
 

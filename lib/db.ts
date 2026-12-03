@@ -1,9 +1,16 @@
 import type { Client, InValue } from '@libsql/client';
-import { openDb } from './schema.mjs';
+import { openDb, SCHEMA_VERSION } from './schema.mjs';
 
 // One connection per server instance, opened on first use (never during `next build`).
-const g = globalThis as unknown as { __registerDb?: Promise<Client> };
+// The cache is keyed by schema version: in development the code reloads but globalThis survives,
+// so without this a schema change (new tables) wouldn't be applied until a restart.
+const g = globalThis as unknown as { __registerDb?: Promise<Client>; __registerDbVersion?: string };
 function client(): Promise<Client> {
+  if (g.__registerDbVersion !== SCHEMA_VERSION) {
+    g.__registerDb?.then((c) => c.close()).catch(() => {});
+    g.__registerDb = undefined;
+    g.__registerDbVersion = SCHEMA_VERSION;
+  }
   g.__registerDb ??= openDb().catch((err: unknown) => {
     g.__registerDb = undefined; // retry on the next request instead of caching the failure
     throw err;
