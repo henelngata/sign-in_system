@@ -3,7 +3,7 @@
 import type React from 'react';
 import { useActionState, useEffect, useRef, useState, useTransition } from 'react';
 import Link from 'next/link';
-import { browserSupportsWebAuthn, startRegistration } from '@simplewebauthn/browser';
+import { browserSupportsWebAuthn, platformAuthenticatorIsAvailable, startRegistration } from '@simplewebauthn/browser';
 import {
   endKioskAction, identifyAction, openBoardAction, passkeyDemoPrecheckAction, passkeyDemoSetupAction,
   passkeySetupFinishAction, passkeySetupOptionsAction, resetMyPasskeyAction, signAction,
@@ -133,12 +133,18 @@ function StatusView({ officer, greeting, sign, signing }: {
 
   const [left, setLeft] = useState(IDLE_SECONDS);
   const [, startTransition] = useTransition();
-  const [busy, setBusy] = useState(false); // waiting on the phone's passkey prompt
+  // Which action is waiting on the phone's passkey prompt: all buttons pause, only that one spins.
+  const [busyOn, setBusyOn] = useState<'sign' | 'setup' | 'board' | null>(null);
+  const busy = busyOn !== null;
+  const [platformOk, setPlatformOk] = useState(true); // false on e.g. Firefox on a Linux PC
   const [pkError, setPkError] = useState('');
   const [supported, setSupported] = useState(true);
   const [code, setCode] = useState(''); // one-time setup code from the admin
 
-  useEffect(() => setSupported(browserSupportsWebAuthn()), []);
+  useEffect(() => {
+    setSupported(browserSupportsWebAuthn());
+    platformAuthenticatorIsAvailable().then(setPlatformOk).catch(() => setPlatformOk(false));
+  }, []);
   // Shared devices: close the officer's screen after a minute idle. Not on their own phone.
   useEffect(() => {
     if (remembered || busy) return;
@@ -159,9 +165,9 @@ function StatusView({ officer, greeting, sign, signing }: {
 
   async function signWithPasskey(action: 'in' | 'out') {
     setPkError('');
-    setBusy(true);
+    setBusyOn('sign');
     const answer = await confirm();
-    setBusy(false);
+    setBusyOn(null);
     if ('error' in answer) { setPkError(answer.error); return; }
     const fd = new FormData();
     fd.set('action', action);
@@ -171,7 +177,7 @@ function StatusView({ officer, greeting, sign, signing }: {
 
   async function openBoard() {
     setPkError('');
-    setBusy(true);
+    setBusyOn('board');
     try {
       let json: string | null = null;
       if (usePasskey) {
@@ -183,7 +189,7 @@ function StatusView({ officer, greeting, sign, signing }: {
       if ('error' in res) { setPkError(res.error); return; }
       window.location.assign('/whos-in');
     } finally {
-      setBusy(false);
+      setBusyOn(null);
     }
   }
 
@@ -193,7 +199,7 @@ function StatusView({ officer, greeting, sign, signing }: {
       setPkError('Enter the 6-digit setup code from the administrator first.');
       return;
     }
-    setBusy(true);
+    setBusyOn('setup');
     try {
       if (!supported && pk.canSimulate) {
         const pre = await passkeyDemoPrecheckAction(code);
@@ -213,7 +219,7 @@ function StatusView({ officer, greeting, sign, signing }: {
     } catch (err) {
       setPkError(passkeyError(err, 'setup'));
     } finally {
-      setBusy(false);
+      setBusyOn(null);
     }
   }
 
@@ -253,7 +259,8 @@ function StatusView({ officer, greeting, sign, signing }: {
 
       {/* Setting up (or resetting) a passkey needs the PIN, so it's not offered on a remembered phone. */}
       {pk.mode !== 'off' && !remembered && (
-        <PasskeyPanel pk={pk} supported={supported} busy={busy} mustSetUp={mustSetUp} onSetUp={setUpPasskey}
+        <PasskeyPanel pk={pk} supported={supported} platformOk={platformOk} busy={busy} settingUp={busyOn === 'setup'}
+          mustSetUp={mustSetUp} onSetUp={setUpPasskey}
           code={code} setCode={setCode} />
       )}
       {prompt}
@@ -262,14 +269,14 @@ function StatusView({ officer, greeting, sign, signing }: {
       {!mustSetUp && officer.status === 'none' && (
         <form action={sign} onSubmit={(e) => onSignSubmit(e, 'in')}>
           <button name="action" value="in" className="btn success xl" disabled={signing || busy}>
-            {signing || busy ? <span className="spinner" /> : <><I.LogIn /> Sign in</>}
+            {signing || busyOn === 'sign' ? <span className="spinner" /> : <><I.LogIn /> Sign in</>}
           </button>
         </form>
       )}
       {!mustSetUp && officer.status === 'in' && (
         <form action={sign} onSubmit={(e) => onSignSubmit(e, 'out')}>
           <button name="action" value="out" className="btn danger xl" disabled={signing || busy}>
-            {signing || busy ? <span className="spinner" /> : <><I.LogOut /> Sign out</>}
+            {signing || busyOn === 'sign' ? <span className="spinner" /> : <><I.LogOut /> Sign out</>}
           </button>
         </form>
       )}
@@ -283,7 +290,7 @@ function StatusView({ officer, greeting, sign, signing }: {
 
       {officer.canViewBoard && (
         <button type="button" className="btn secondary block board-btn" onClick={openBoard} disabled={busy}>
-          <I.Users /> View who’s in today
+          {busyOn === 'board' ? <span className="spinner" /> : <><I.Users /> View who’s in today</>}
         </button>
       )}
 
@@ -302,8 +309,8 @@ function StatusView({ officer, greeting, sign, signing }: {
   );
 }
 
-function PasskeyPanel({ pk, supported, busy, mustSetUp, onSetUp, code, setCode }: {
-  pk: PasskeyInfo; supported: boolean; busy: boolean; mustSetUp: boolean; onSetUp: () => void;
+function PasskeyPanel({ pk, supported, platformOk, busy, settingUp, mustSetUp, onSetUp, code, setCode }: {
+  pk: PasskeyInfo; supported: boolean; platformOk: boolean; busy: boolean; settingUp: boolean; mustSetUp: boolean; onSetUp: () => void;
   code: string; setCode: (c: string) => void;
 }) {
   if (pk.has) {
@@ -328,10 +335,13 @@ function PasskeyPanel({ pk, supported, busy, mustSetUp, onSetUp, code, setCode }
     <div className={`passkey off ${mustSetUp ? 'required' : ''}`} data-passkey="off">
       <I.Lock />
       <div>
-        <strong>{mustSetUp ? 'Set up your passkey to continue' : 'Set up a passkey (recommended)'}</strong>
+        <strong>{mustSetUp ? 'Passkey required: set it up to sign in' : 'Set up a passkey'}</strong>
         <span className="muted small">
-          Links your account to this phone: nobody can sign in for you with your staff PIN, and next time this phone
-          signs you in with one tap.{pk.needsCode ? ' Get a one-time setup code from the administrator.' : ''}
+          {mustSetUp
+            ? 'Signing in needs a passkey on your own phone, so nobody can sign in for you with your staff PIN. It takes a minute, once.'
+            : 'Links your account to this phone: nobody can sign in for you with your staff PIN.'}
+          {' '}Next time, this phone signs you in with one tap.
+          {pk.needsCode ? ' Get a one-time setup code from the administrator, then enter it below.' : ''}
         </span>
         {supported || pk.canSimulate ? (
           <>
@@ -344,8 +354,14 @@ function PasskeyPanel({ pk, supported, busy, mustSetUp, onSetUp, code, setCode }
               </label>
             )}
             <button type="button" className="btn secondary" onClick={onSetUp} disabled={busy}>
-              {busy ? <span className="spinner" /> : <><I.Key /> Set up passkey on this phone</>}
+              {settingUp ? <><span className="spinner" /> Waiting for your phone…</> : <><I.Key /> Set up passkey on this phone</>}
             </button>
+            {supported && !platformOk && (
+              <span className="alert warning small" data-no-platform>
+                This device can’t store a passkey itself (common on computers, e.g. Firefox on Linux), so the browser
+                will ask for a USB security key. Set up your passkey on your phone instead.
+              </span>
+            )}
           </>
         ) : (
           <span className="alert warning small">

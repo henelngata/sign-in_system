@@ -137,7 +137,7 @@ Settings (`.env`):
 
 | Setting | Values | Use |
 | --- | --- | --- |
-| `PASSKEYS` | `off`, `optional` (default), `required` | `optional`: offered to everyone, and required for an officer once they have one. `required`: nobody signs in without one. |
+| `PASSKEYS` | `required` (default), `optional`, `off` | `required`: nobody signs in without a passkey on their own phone; officers without one are shown how to set it up. `optional`: offered to everyone, required for an officer once they have one (useful while enrolling). |
 | `PASSKEY_EXPIRY_MINUTES` | `0` (default) or minutes | Demo: forget passkeys after this long so officers are asked again. Use `0` for real use. |
 | `PASSKEY_REQUIRE_SETUP_CODE` | `true` (default), `false` | Setting up a passkey needs a one-time code from an admin. |
 | `PASSKEY_ONE_DEVICE` | `true` (default), `false` | A phone belongs to one officer. |

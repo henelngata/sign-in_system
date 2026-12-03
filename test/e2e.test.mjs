@@ -22,6 +22,13 @@ const env = {
   TIMEZONE: 'Africa/Nairobi',
   HOST: '::',
   PORT: String(PORT),
+  // Never touch a real database: set (empty) so a developer's .env can't fill these in.
+  // The app only uses Turso when TURSO_DATABASE_URL is non-empty; otherwise DB_PATH above.
+  TURSO_DATABASE_URL: '',
+  TURSO_AUTH_TOKEN: '',
+  // Settings a developer's .env may add that would change what these tests expect.
+  PASSKEYS: 'optional',
+  PASSKEY_DEMO_SIMULATE: 'false',
 };
 
 const children = [];

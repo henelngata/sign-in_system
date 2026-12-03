@@ -5,7 +5,8 @@
 // face), so the colleague's phone can't sign in for them even with the right PIN.
 //
 // Settings (see .env.example):
-//   PASSKEYS                 off | optional | required   (default: optional)
+//   PASSKEYS                 required (default) | optional | off
+//                            required: nobody signs in without a passkey on their own phone
 //   PASSKEY_EXPIRY_MINUTES   0 = keep forever; otherwise forget a passkey after this long so
 //                            the officer is asked to set it up again (handy for demos)
 //   PASSKEY_SELF_RESET       true = officers can delete their own passkey after entering their PIN.
@@ -38,8 +39,9 @@ import { setPasskeyChallenge, takePasskeyChallenge } from './session';
 export type PasskeyMode = 'off' | 'optional' | 'required';
 
 export function passkeyMode(): PasskeyMode {
-  const m = (process.env.PASSKEYS || 'optional').trim().toLowerCase();
-  return m === 'off' || m === 'required' ? m : 'optional';
+  // Anything other than an explicit "optional" or "off" means required, so a typo can't weaken it.
+  const m = (process.env.PASSKEYS || 'required').trim().toLowerCase();
+  return m === 'off' || m === 'optional' ? m : 'required';
 }
 export const passkeyExpiryMinutes = () => Math.max(0, Number(process.env.PASSKEY_EXPIRY_MINUTES || 0) || 0);
 export const selfResetAllowed = () => process.env.PASSKEY_SELF_RESET === 'true';

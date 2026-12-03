@@ -405,3 +405,5 @@ tr.inactive td { color: #9aa4b5; }
 /* Cards that hold a table drop their side padding; keep it for the text around the table. */
 .card:has(> table) > p, .card:has(> table) > .flash { margin-inline: 1.5rem; }
 @media (max-width: 640px) { .card:has(> table) > p, .card:has(> table) > .flash { margin-inline: 1rem; } }
+/* The spinner is white for dark buttons; make it visible on light ones. */
+.btn.secondary .spinner, .btn.ghost .spinner { border-color: rgba(15, 23, 42, .18); border-top-color: var(--navy-600); }
